@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 
-// Import Pages
 import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
 import Dashboard from './pages/Dashboard';
@@ -9,7 +8,6 @@ import Workspace from './pages/Workspace';
 import WebsiteHelpBot from './components/WebsiteHelpBot';
 
 function App() {
-  // Global state for documents so Dashboard and Workspace stay in sync
   const [documents, setDocuments] = useState([
     {
       id: 'DOC-2026-1048',
@@ -60,15 +58,10 @@ function App() {
     <Router>
       <div className="relative min-h-screen bg-slate-950 text-slate-100 font-sans selection:bg-indigo-500 selection:text-white">
         <Routes>
-          {/* 1. Landing Page */}
           <Route path="/" element={<LandingPage />} />
           <Route path="/home" element={<LandingPage />} />
-
-          {/* 2. Authentication Page (Login / Sign Up) */}
           <Route path="/login" element={<AuthPage />} />
           <Route path="/signup" element={<AuthPage defaultMode="signup" />} />
-
-          {/* 3. Main Dashboard (Interactive Sidebar + Dynamic Right Panel) */}
           <Route
             path="/dashboard"
             element={
@@ -78,18 +71,13 @@ function App() {
               />
             }
           />
-
-          {/* 4. Standalone IDP Workspace Engine */}
           <Route
             path="/workspace"
             element={<Workspace onDocumentProcessed={addProcessedDocument} />}
           />
-
-          {/* Catch-all redirects to Landing Page */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
 
-        {/* Global Floating Help Chatbot across all views */}
         <WebsiteHelpBot />
       </div>
     </Router>

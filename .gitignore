@@ -33,4 +33,9 @@ server/uploads/*
 # IDE & OS files
 .vscode/
 *.code-workspace
-.DS_Store
+.DS_Store.env 
+ai-engine/.env 
+server/.env 
+client/.env 
+__pycache__/ 
+*.pyc 

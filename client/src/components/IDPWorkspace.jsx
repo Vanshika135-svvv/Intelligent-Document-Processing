@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 
 const RECEIPT_PROFILES = {
@@ -422,6 +422,11 @@ export default function IDPWorkspace({
   const [ragQuery, setRagQuery] = useState('');
   const [ragLoading, setRagLoading] = useState(false);
   const [ragMessages, setRagMessages] = useState([]);
+  const ragEndRef = useRef(null);
+
+  useEffect(() => {
+    ragEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [ragMessages, ragLoading]);
 
   useEffect(() => {
     return () => {
@@ -534,7 +539,7 @@ export default function IDPWorkspace({
       formData.append('file', file);
       const res = await axios.post('http://localhost:5000/api/documents/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 4500
+        timeout: 15000
       });
       if (res.data?.data) {
         backendData = res.data;
@@ -600,13 +605,14 @@ export default function IDPWorkspace({
         'http://localhost:5000/api/rag-query',
         {
           question: trimmed,
+          documentId: resultData?.documentId || null,
           document_name: resultData?.filename,
           document_context: JSON.stringify({
             filename: resultData?.filename,
             fields: resultData?.data
           })
         },
-        { timeout: 2500 }
+        { timeout: 15000 }
       );
       const answer = res.data?.answer || answerFromDocumentContext(trimmed, resultData);
       setRagMessages((prev) => [...prev, { sender: 'ai', text: answer }]);
@@ -991,10 +997,10 @@ export default function IDPWorkspace({
             </div>
           </div>
 
-          <div className="bg-slate-900/95 border border-slate-800 rounded-2xl overflow-hidden flex flex-col h-72 shadow-xl">
+          <div className="bg-slate-900/95 border border-slate-800 rounded-2xl overflow-hidden flex flex-col min-h-[20rem] max-h-[34rem] shadow-xl">
             <div className="px-5 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-indigo-300 truncate">
-                RAG Assistant {resultData ? `• ${resultData.filename}` : ''}
+                RAG Chat Room {resultData ? `• ${resultData.filename}` : ''}
               </span>
               <span
                 className={`text-[11px] font-medium shrink-0 ${
@@ -1005,19 +1011,22 @@ export default function IDPWorkspace({
               </span>
             </div>
 
-            <div className="flex-1 p-4 overflow-y-auto space-y-2.5 text-xs bg-slate-950/40">
+            <div className="flex-1 p-4 overflow-y-auto space-y-3 text-xs bg-slate-950/40 min-h-[12rem]">
               {ragMessages.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-center text-slate-500">
-                  Upload a document first, then ask questions about its extracted fields.
+                <div className="h-40 flex items-center justify-center text-center text-slate-500">
+                  Upload a document first, then ask questions in the chat room below.
                 </div>
               ) : (
                 ragMessages.map((m, i) => (
                   <div
                     key={i}
-                    className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+                    className={`flex flex-col ${m.sender === 'user' ? 'items-end' : 'items-start'}`}
                   >
+                    <span className="text-[10px] text-slate-500 mb-1 px-1">
+                      {m.sender === 'user' ? 'You' : 'RAG Assistant'}
+                    </span>
                     <div
-                      className={`px-3.5 py-2.5 rounded-xl max-w-[85%] whitespace-pre-line leading-relaxed ${
+                      className={`px-3.5 py-2.5 rounded-xl max-w-[88%] whitespace-pre-line leading-relaxed ${
                         m.sender === 'user'
                           ? 'bg-indigo-600 text-white font-medium shadow-sm'
                           : 'bg-slate-800/95 text-slate-100 border border-slate-700/80'
@@ -1031,10 +1040,11 @@ export default function IDPWorkspace({
               {ragLoading && (
                 <div className="text-xs text-indigo-300">Searching document context...</div>
               )}
+              <div ref={ragEndRef} />
             </div>
 
             {resultData && !loading && (
-              <div className="px-3 py-1.5 bg-slate-950/70 border-t border-slate-800/70 flex flex-wrap gap-1.5">
+              <div className="px-3 py-2 bg-slate-950/70 border-t border-slate-800/70 flex flex-wrap gap-1.5">
                 {['What is the total?', 'List all items', 'Who is the vendor?', 'What is the date?'].map(
                   (chip) => (
                     <button

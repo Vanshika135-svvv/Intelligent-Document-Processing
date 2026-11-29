@@ -1,44 +1,59 @@
 const express = require('express');
-const router = express.Router();
-const multer = require('multer');
 const axios = require('axios');
-const FormData = require('form-data');
-const fs = require('fs');
+const router = express.Router();
+const upload = require('../middlewares/upload');
+const Document = require('../models/Document');
+const { uploadAndProcessDocument } = require('../controllers/uploadController');
 
-const upload = multer({ dest: 'uploads/' });
+const AI_ENGINE_URL = process.env.AI_ENGINE_URL || 'http://localhost:8000';
 
-router.post('/upload', upload.single('file'), async (req, res) => {
-    try {
-        if (!req.file) {
-            return res.status(400).json({ error: 'No file uploaded' });
-        }
+router.post('/upload', upload.single('file'), uploadAndProcessDocument);
 
-        const formData = new FormData();
-        formData.append('file', fs.createReadStream(req.file.path), req.file.originalname);
-
-        // Forward to Python FastAPI Engine running on port 8000
-        const aiResponse = await axios.post('http://localhost:8000/api/extract', formData, {
-            headers: formData.getHeaders()
-        });
-
-        // Clean up local temp file
-        fs.unlinkSync(req.file.path);
-
-        res.json(aiResponse.data);
-    } catch (err) {
-        console.error('Extraction bridge error:', err.message);
-        res.status(500).json({ error: 'AI Inference Engine communication failed', details: err.message });
-    }
+router.get('/', async (req, res) => {
+  try {
+    const docs = await Document.find().sort({ createdAt: -1 }).limit(50);
+    return res.json({ documents: docs });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to fetch documents', details: err.message });
+  }
 });
 
-router.post('/rag', async (req, res) => {
-    try {
-        const { question } = req.body;
-        const aiResponse = await axios.post('http://localhost:8000/api/rag-query', { question });
-        res.json(aiResponse.data);
-    } catch (err) {
-        res.status(500).json({ error: 'RAG query failed' });
+router.post('/rag-query', async (req, res) => {
+  try {
+    const { question, documentId, document_context } = req.body;
+    if (!question || !question.trim()) {
+      return res.status(400).json({ error: 'Question is required' });
     }
+
+    let contextText = document_context || '';
+    if (!contextText && documentId) {
+      const doc = await Document.findById(documentId);
+      if (doc) {
+        contextText = JSON.stringify({
+          fileName: doc.originalFileName,
+          rawText: doc.rawText,
+          extractedData: doc.extractedData
+        });
+      }
+    }
+
+    const aiResponse = await axios.post(
+      `${AI_ENGINE_URL}/api/rag-query`,
+      {
+        question: question.trim(),
+        document_id: documentId || null,
+        document_context: contextText
+      },
+      { timeout: 20000 }
+    );
+
+    return res.json(aiResponse.data);
+  } catch (err) {
+    return res.status(502).json({
+      error: 'RAG query failed',
+      details: err.response?.data?.detail || err.message
+    });
+  }
 });
 
 module.exports = router;

@@ -1,41 +1,76 @@
 const axios = require('axios');
 const FormData = require('form-data');
 const fs = require('fs');
+const Document = require('../models/Document');
 
-const AI_ENGINE_URL = process.env.AI_ENGINE_URL || 'http://127.0.0.1:8000';
+const AI_ENGINE_URL = process.env.AI_ENGINE_URL || 'http://localhost:8000';
 
-exports.uploadAndProcessDocument = async (req, res) => {
+const uploadAndProcessDocument = async (req, res) => {
+  const filePath = req.file?.path;
+  let docRecord = null;
+
   try {
     if (!req.file) {
-      return res.status(400).json({ error: 'No document file uploaded' });
+      return res.status(400).json({ error: 'No file uploaded. Use field name "file".' });
     }
 
-    // Prepare multipart form-data for Python FastAPI Engine
-    const formData = new FormData();
-    formData.append('file', fs.createReadStream(req.file.path), req.file.originalname);
+    const isPdf =
+      req.file.mimetype === 'application/pdf' ||
+      req.file.originalname.toLowerCase().endsWith('.pdf');
 
-    // Send image to FastAPI (/extract)
-    const aiResponse = await axios.post(`${AI_ENGINE_URL}/extract`, formData, {
-      headers: {
-        ...formData.getHeaders(),
-      },
-      maxBodyLength: Infinity,
+    docRecord = await Document.create({
+      originalFileName: req.file.originalname,
+      fileType: isPdf ? 'PDF' : 'IMAGE',
+      status: 'Processing'
     });
 
-    const extractedData = aiResponse.data.extractedData || [];
+    const formData = new FormData();
+    formData.append('file', fs.createReadStream(filePath), req.file.originalname);
 
-    // Return the exact structure expected by Workspace.jsx
+    const aiResponse = await axios.post(`${AI_ENGINE_URL}/api/extract`, formData, {
+      headers: formData.getHeaders(),
+      timeout: 30000
+    });
+
+    const aiPayload = aiResponse.data || {};
+    const extracted = aiPayload.extracted || aiPayload.data || aiPayload;
+
+    docRecord.status = 'Completed';
+    docRecord.extractedData = extracted;
+    docRecord.layoutMetadata = aiPayload.layout || extracted.boxes || {};
+    docRecord.rawText =
+      extracted.raw_text ||
+      extracted.rawText ||
+      JSON.stringify(extracted);
+    docRecord.ragEmbedding = Array.isArray(aiPayload.embedding) ? aiPayload.embedding : [];
+
+    await docRecord.save();
+
     return res.status(200).json({
-      status: 'success',
-      documentId: `DOC-${Date.now()}`,
-      fileName: req.file.originalname,
-      extractedData: extractedData,
+      documentId: docRecord._id,
+      fileName: docRecord.originalFileName,
+      status: docRecord.status,
+      extracted,
+      data: extracted,
+      rawText: docRecord.rawText
     });
   } catch (error) {
-    console.error('Error communicating with AI Engine:', error.message);
-    return res.status(500).json({
-      error: 'Failed to process document through AI Engine',
-      details: error.response?.data || error.message,
+    if (docRecord) {
+      docRecord.status = 'Failed';
+      await docRecord.save().catch(() => {});
+    }
+    console.error('Upload & Extraction Error:', error.message);
+    return res.status(502).json({
+      error: 'Document processing failed',
+      details: error.response?.data?.detail || error.message
     });
+  } finally {
+    if (filePath && fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
   }
+};
+
+module.exports = {
+  uploadAndProcessDocument
 };
