@@ -1,6 +1,8 @@
 # Dependencies & builds
 node_modules/
 client/build/
+build/
+dist/
 .dist/
 
 # Environment & secrets
@@ -8,12 +10,14 @@ client/build/
 .env.*
 !.env.example
 
-# Python & ML checkpoints / weights
+# Python virtual environments, cache & ML checkpoints / weights
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyc
 *.venv/
 venv/
+evev/
 my_robust_layoutlmv3/
 checkpoint-*/
 *.safetensors
@@ -26,5 +30,7 @@ checkpoint-*/
 server/uploads/*
 !server/uploads/.gitkeep
 
-# IDE
+# IDE & OS files
 .vscode/
+*.code-workspace
+.DS_Store
