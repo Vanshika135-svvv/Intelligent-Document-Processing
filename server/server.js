@@ -4,6 +4,7 @@ const multer = require('multer');
 require('dotenv').config();
 
 const connectDB = require('./config/db');
+const authRoutes = require('./routes/authRoutes');
 const documentRoutes = require('./routes/documentRoutes');
 
 const app = express();
@@ -12,6 +13,11 @@ app.use(express.json());
 
 connectDB();
 
+app.get('/', (req, res) => {
+  res.json({ status: 'Express API Gateway Running' });
+});
+
+app.use('/api/auth', authRoutes);
 app.use('/api/documents', documentRoutes);
 app.use('/api', documentRoutes);
 

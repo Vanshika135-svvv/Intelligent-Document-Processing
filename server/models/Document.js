@@ -2,19 +2,47 @@ const mongoose = require('mongoose');
 
 const documentSchema = new mongoose.Schema(
   {
-    uploader: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-    originalFileName: { type: String, required: true },
-    fileType: { type: String, default: 'IMAGE' },
-    uploadDate: { type: Date, default: Date.now },
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true
+    },
+    uploadedByName: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    uploadedByEmail: {
+      type: String,
+      default: '',
+      trim: true,
+      lowercase: true
+    },
+    originalFileName: {
+      type: String,
+      required: true
+    },
+    fileType: {
+      type: String,
+      default: 'IMAGE'
+    },
+    rawText: {
+      type: String,
+      default: ''
+    },
+    extractedData: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {}
+    },
+    embedding: {
+      type: [Number],
+      default: []
+    },
     status: {
       type: String,
-      enum: ['Pending', 'Processing', 'Completed', 'Failed'],
-      default: 'Pending'
-    },
-    extractedData: { type: Object, default: {} },
-    layoutMetadata: { type: Object, default: {} },
-    rawText: { type: String, default: '' },
-    ragEmbedding: { type: [Number], default: [] }
+      default: 'Completed'
+    }
   },
   { timestamps: true }
 );
