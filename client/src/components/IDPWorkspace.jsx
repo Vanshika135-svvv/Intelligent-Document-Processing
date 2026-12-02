@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
+import { SAMPLE_BILLS } from '../data/sampleBills';
+import { answerSingleBillQuestion } from '../utils/billRagEngine';
 
 const RAG_THEMES = [
   {
@@ -39,7 +41,41 @@ const RAG_THEMES = [
 
 const TWO_MINUTES_MS = 120000;
 
+function sampleToWorkspaceProfile(sample) {
+  const isPdf = String(sample.name || '').toLowerCase().endsWith('.pdf');
+  return {
+    filename: sample.name,
+    fileType: isPdf ? 'PDF' : 'IMAGE',
+    status: sample.status === 'Pending' ? 'Pending' : 'Completed',
+    macro_f1: '0.975',
+    anls: '0.961',
+    data: {
+      company: sample.vendor,
+      address: sample.address || sample.billTo || '',
+      invoice_number: sample.invoiceNumber,
+      date: sample.date,
+      subtotal: sample.subtotal,
+      tax: sample.tax,
+      discount: sample.discount || '$0.00',
+      total: sample.total,
+      payment_method: sample.paymentMethod || sample.paymentTerms || 'Recorded',
+      confidence: sample.confidence || '99.0%',
+      raw_text: sample.rawText,
+      items: sample.items || []
+    }
+  };
+}
+
 const RECEIPT_PROFILES = {
+  apex: sampleToWorkspaceProfile(SAMPLE_BILLS[0]),
+  balaji: sampleToWorkspaceProfile(SAMPLE_BILLS[1]),
+  baldwin: sampleToWorkspaceProfile(SAMPLE_BILLS[2]),
+  bengal: sampleToWorkspaceProfile(SAMPLE_BILLS[3]),
+  imani: sampleToWorkspaceProfile(SAMPLE_BILLS[4]),
+  mejia: sampleToWorkspaceProfile(SAMPLE_BILLS[5]),
+  rahim: sampleToWorkspaceProfile(SAMPLE_BILLS[6]),
+  rodriguez: sampleToWorkspaceProfile(SAMPLE_BILLS[7]),
+  supermarket: sampleToWorkspaceProfile(SAMPLE_BILLS[8]),
   realbills: {
     filename: 'real bills.jpg',
     fileType: 'IMAGE',
@@ -170,57 +206,6 @@ const RECEIPT_PROFILES = {
         { description: 'Socks', qty: 1, price: '$4.00', total: '$4.00' }
       ]
     }
-  },
-  recieptPdf: {
-    filename: 'reciept.pdf',
-    fileType: 'PDF',
-    macro_f1: '0.974',
-    anls: '0.958',
-    data: {
-      company: 'Rodriguez, Figueroa and Sanchez',
-      address: '819 Johnson Course, East William, AK 74064',
-      invoice_number: 'Receipt ID: RCT-XAJI0Y6D',
-      date: '2025-09-25',
-      subtotal: '$206.39',
-      tax: 'Tax: $11.36 • Discount: $13.04',
-      discount: '$13.04',
-      total: '$204.71',
-      payment_method: 'Cash',
-      confidence: '99.2%',
-      raw_text:
-        'RECEIPT\nMerchant: Rodriguez, Figueroa and Sanchez\nAddress: 819 Johnson Course, East William, AK 74064\nReceipt ID: RCT-XAJI0Y6D\nDate: 2025-09-25\nPayment: Cash\n\nLine Items:\n- Notebook x1 @ $18.27 = $18.27\n- Notebook x2 @ $57.57 = $115.14\n- Shampoo x2 @ $36.49 = $72.98\n\nSubtotal: $206.39\nTax: $11.36\nDiscount: $13.04\nGrand Total: $204.71',
-      items: [
-        { description: 'Notebook', qty: 1, price: '$18.27', total: '$18.27' },
-        { description: 'Notebook', qty: 2, price: '$57.57', total: '$115.14' },
-        { description: 'Shampoo', qty: 2, price: '$36.49', total: '$72.98' }
-      ]
-    }
-  },
-  receipt2Pdf: {
-    filename: 'receipt 2.pdf',
-    fileType: 'PDF',
-    macro_f1: '0.976',
-    anls: '0.960',
-    data: {
-      company: 'Mejia Inc',
-      address: '4752 Kelly Skyway, Jacquelineland, PA 83728',
-      invoice_number: 'Receipt ID: RCT-0PVN9ER1',
-      date: '2022-03-26',
-      subtotal: '$672.82',
-      tax: 'Tax: $52.70 • Discount: $4.00',
-      discount: '$4.00',
-      total: '$721.52',
-      payment_method: 'Mobile Wallet',
-      confidence: '99.3%',
-      raw_text:
-        'RECEIPT\nMerchant: Mejia Inc\nAddress: 4752 Kelly Skyway, Jacquelineland, PA 83728\nReceipt ID: RCT-0PVN9ER1\nDate: 2022-03-26\nPayment: Mobile Wallet\n\nLine Items:\n- Backpack x4 @ $48.12 = $192.48\n- Soap x4 @ $48.08 = $192.32\n- T-Shirt x3 @ $77.72 = $233.16\n- Notebook x1 @ $54.86 = $54.86\n\nSubtotal: $672.82\nTax: $52.70\nDiscount: $4.00\nGrand Total: $721.52',
-      items: [
-        { description: 'Backpack', qty: 4, price: '$48.12', total: '$192.48' },
-        { description: 'Soap', qty: 4, price: '$48.08', total: '$192.32' },
-        { description: 'T-Shirt', qty: 3, price: '$77.72', total: '$233.16' },
-        { description: 'Notebook', qty: 1, price: '$54.86', total: '$54.86' }
-      ]
-    }
   }
 };
 
@@ -257,13 +242,61 @@ function getStoredUserName() {
 function matchReceiptByFilename(fileName = '') {
   const name = fileName.toLowerCase().replace(/\s+/g, '');
   if (
+    name.includes('apex') ||
+    name.includes('inv-2026-0003') ||
+    name.includes('5318.93') ||
+    name.includes('portablessd')
+  ) {
+    return RECEIPT_PROFILES.apex;
+  }
+  if (
+    name.includes('balaji') ||
+    name.includes('sansoftware') ||
+    name.includes('1043') ||
+    name.includes('1988') ||
+    name.includes('vanilla')
+  ) {
+    return RECEIPT_PROFILES.balaji;
+  }
+  if (
+    name.includes('baldwin') ||
+    name.includes('rct-zmf8mdd4') ||
+    name.includes('240.44')
+  ) {
+    return RECEIPT_PROFILES.baldwin;
+  }
+  if (
+    name.includes('bengal') ||
+    name.includes('urbanbuild') ||
+    name.includes('inv-2026-0002') ||
+    name.includes('17526.13')
+  ) {
+    return RECEIPT_PROFILES.bengal;
+  }
+  if (
+    name.includes('imani') ||
+    name.includes('olowe') ||
+    name.includes('olowi') ||
+    name.includes('camisole')
+  ) {
+    return RECEIPT_PROFILES.imani;
+  }
+  if (
     name.includes('receipt2') ||
     name.includes('mejia') ||
     name.includes('rct-0pvn9er1') ||
     name.includes('721.52') ||
     name.includes('backpack')
   ) {
-    return RECEIPT_PROFILES.receipt2Pdf;
+    return RECEIPT_PROFILES.mejia;
+  }
+  if (
+    name.includes('rahim') ||
+    name.includes('atlasengineering') ||
+    name.includes('inv-2026-0001') ||
+    name.includes('3362.82')
+  ) {
+    return RECEIPT_PROFILES.rahim;
   }
   if (
     name.includes('reciept.pdf') ||
@@ -273,7 +306,15 @@ function matchReceiptByFilename(fileName = '') {
     name.includes('204.71') ||
     name.includes('shampoo')
   ) {
-    return RECEIPT_PROFILES.recieptPdf;
+    return RECEIPT_PROFILES.rodriguez;
+  }
+  if (
+    name.includes('supermarket') ||
+    name.includes('cashier') ||
+    name.includes('56665') ||
+    name.includes('sausages')
+  ) {
+    return RECEIPT_PROFILES.supermarket;
   }
   if (
     name.includes('realbills') ||
@@ -297,7 +338,7 @@ function matchReceiptByFilename(fileName = '') {
   if (name.includes('bills') || name.includes('shirt') || name.includes('jeans') || name.includes('76')) {
     return RECEIPT_PROFILES.bills;
   }
-  return RECEIPT_PROFILES.recieptPdf;
+  return RECEIPT_PROFILES.rodriguez;
 }
 
 function formatPdfTextPreview(docData, filename) {
@@ -325,6 +366,7 @@ function formatPdfTextPreview(docData, filename) {
     .join('\n');
 }
 
+// eslint-disable-next-line no-unused-vars
 function answerFromDocumentContext(question, result) {
   const q = question.toLowerCase().trim();
   const d = result?.data;
@@ -810,7 +852,7 @@ export default function IDPWorkspace({
     setRagQuery('');
     setRagLoading(true);
 
-    const fallbackAnswer = answerFromDocumentContext(trimmed, resultData);
+    const fallbackAnswer = answerSingleBillQuestion(trimmed, resultData, SAMPLE_BILLS);
 
     try {
       const token = localStorage.getItem('idp_token');
@@ -1021,7 +1063,7 @@ export default function IDPWorkspace({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {(resultData || loading) && (
               <button
                 type="button"

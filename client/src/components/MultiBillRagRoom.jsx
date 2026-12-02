@@ -1,18 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
+import { SAMPLE_BILLS } from '../data/sampleBills';
+import { answerMultiBillQuestion } from '../utils/billRagEngine';
 
 const API_BASE = 'http://localhost:5000';
 
 const GRADIENT_PRIMARY_BTN =
   'bg-gradient-to-r from-cyan-500 to-purple-600 hover:from-cyan-400 hover:to-purple-500 text-white shadow-md shadow-purple-950/50 border border-cyan-300/35 transition';
-
-function parseAmountValue(rawTotal) {
-  if (typeof rawTotal === 'number') return Number.isNaN(rawTotal) ? 0 : rawTotal;
-  if (!rawTotal) return 0;
-  const cleaned = String(rawTotal).replace(/[^0-9.]/g, '');
-  const val = parseFloat(cleaned);
-  return Number.isNaN(val) ? 0 : val;
-}
 
 function parseComparableDate(doc) {
   const candidates = [doc?.date, doc?.uploadDate, doc?.createdAt].filter(Boolean);
@@ -61,89 +55,6 @@ function sanitizeAnswerText(text = '') {
     .trim();
 }
 
-function buildMultiBillAnswer(question, targetDocs) {
-  const q = question.toLowerCase().trim();
-
-  if (!targetDocs || targetDocs.length === 0) {
-    return 'No receipts or PDFs match your current selection or filters. Adjust the status, date, or bill selection and try again.';
-  }
-
-  const totalSum = targetDocs.reduce((acc, d) => acc + parseAmountValue(d.total), 0);
-  const completedCount = targetDocs.filter(
-    (d) => normalizeDocStatus(d.status) === 'Completed'
-  ).length;
-  const pendingCount = targetDocs.length - completedCount;
-
-  if (
-    q.includes('total') ||
-    q.includes('spend') ||
-    q.includes('spent') ||
-    q.includes('amount') ||
-    q.includes('sum')
-  ) {
-    const breakdown = targetDocs
-      .map(
-        (d) =>
-          `• ${d.name} (${d.vendor || 'Supplier'} • ${d.date || '—'}): ${d.total || '—'}`
-      )
-      .join('\n');
-    return [
-      `Combined total across ${targetDocs.length} selected bill(s): ${totalSum.toFixed(2)}`,
-      `Status breakdown: ${completedCount} Completed • ${pendingCount} Pending`,
-      '',
-      breakdown
-    ].join('\n');
-  }
-
-  if (q.includes('vendor') || q.includes('supplier') || q.includes('merchant') || q.includes('shop')) {
-    const vendors = Array.from(
-      new Set(targetDocs.map((d) => d.vendor).filter(Boolean))
-    );
-    return vendors.length > 0
-      ? `Suppliers across ${targetDocs.length} selected bill(s):\n${vendors
-          .map((v) => `• ${v}`)
-          .join('\n')}`
-      : 'No supplier names were recorded on the selected bills.';
-  }
-
-  if (q.includes('status') || q.includes('pending') || q.includes('completed')) {
-    const lines = targetDocs.map(
-      (d) =>
-        `• ${d.name} (${d.vendor || 'Supplier'}) — ${normalizeDocStatus(d.status)} (${d.total || '—'})`
-    );
-    return `Bill Status Summary (${completedCount} Completed, ${pendingCount} Pending):\n${lines.join('\n')}`;
-  }
-
-  if (q.includes('compare') || q.includes('highest') || q.includes('lowest') || q.includes('list')) {
-    const sorted = [...targetDocs].sort(
-      (a, b) => parseAmountValue(b.total) - parseAmountValue(a.total)
-    );
-    return `Selected Bills Ranked by Amount (${sorted.length}):\n${sorted
-      .map(
-        (d, idx) =>
-          `${idx + 1}. ${d.name} — ${d.vendor || 'Supplier'} | ${d.date || '—'} | ${d.total || '—'} [${normalizeDocStatus(d.status)}]`
-      )
-      .join('\n')}`;
-  }
-
-  const keywords = q.split(/\W+/).filter((w) => w.length > 2);
-  const matchingDocs = targetDocs.filter((d) => {
-    const hay = `${d.name || ''} ${d.vendor || ''} ${d.date || ''} ${d.total || ''} ${d.status || ''}`.toLowerCase();
-    return keywords.some((kw) => hay.includes(kw));
-  });
-
-  if (matchingDocs.length > 0) {
-    return `Found ${matchingDocs.length} matching bill(s):\n${matchingDocs
-      .map(
-        (d) =>
-          `• ${d.name} (${d.vendor || 'Supplier'}) — Date: ${d.date || '—'} | Total: ${d.total || '—'} | Status: ${normalizeDocStatus(d.status)}`
-      )
-      .join('\n')}`;
-  }
-
-  return `Queried ${targetDocs.length} selected bill(s) (Total: ${totalSum.toFixed(2)}). Ask about combined total spend, suppliers, Completed vs Pending bills, or highest/lowest receipts.`;
-}
-
 export default function MultiBillRagRoom({
   documents = [],
   userName = 'Merchant User'
@@ -165,6 +76,26 @@ export default function MultiBillRagRoom({
 
   const containerRef = useRef(null);
   const messagesEndRef = useRef(null);
+
+  const availableDocs = useMemo(() => {
+    const seen = new Set();
+    return documents.filter((doc) => {
+      const key = String(doc._id || doc.id || doc.name);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [documents]);
+
+  const ragSearchPool = useMemo(() => {
+    const seen = new Set();
+    return [...availableDocs, ...SAMPLE_BILLS].filter((doc) => {
+      const key = String(doc._id || doc.id || doc.name).toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [availableDocs]);
 
   const scrollToLatest = useCallback(() => {
     requestAnimationFrame(() => {
@@ -207,12 +138,12 @@ export default function MultiBillRagRoom({
 
   useEffect(() => {
     setSelectedIds((prev) => {
-      const validSet = new Set(documents.map((d) => d._id || d.id));
+      const validSet = new Set(availableDocs.map((d) => d._id || d.id || d.name));
       const kept = prev.filter((id) => validSet.has(id));
       if (kept.length > 0) return kept;
-      return documents.map((d) => d._id || d.id);
+      return availableDocs.map((d) => d._id || d.id || d.name);
     });
-  }, [documents]);
+  }, [availableDocs]);
 
   useEffect(() => {
     scrollToLatest();
@@ -226,7 +157,7 @@ export default function MultiBillRagRoom({
     const startBound = toDayStart(fromDate);
     const endBound = toDayEnd(toDate);
 
-    return documents.filter((d) => {
+    return availableDocs.filter((d) => {
       const docStatus = normalizeDocStatus(d.status);
       if (statusFilter !== 'ALL' && docStatus !== statusFilter) {
         return false;
@@ -240,19 +171,19 @@ export default function MultiBillRagRoom({
       }
 
       if (!q) return true;
-      return `${d.name || ''} ${d.vendor || ''} ${d.total || ''} ${d.date || ''} ${docStatus}`
+      return `${d.name || ''} ${d.vendor || ''} ${d.billTo || ''} ${d.invoiceNumber || ''} ${d.total || ''} ${d.date || ''} ${docStatus}`
         .toLowerCase()
         .includes(q);
     });
-  }, [documents, docSearch, statusFilter, fromDate, toDate]);
+  }, [availableDocs, docSearch, statusFilter, fromDate, toDate]);
 
   const activeContextDocs = useMemo(() => {
     if (selectedIds.length === 0) {
-      return hasActiveFilters ? filteredPickerDocs : documents;
+      return hasActiveFilters ? filteredPickerDocs : availableDocs;
     }
     const set = new Set(selectedIds);
-    return documents.filter((d) => set.has(d._id || d.id));
-  }, [documents, selectedIds, hasActiveFilters, filteredPickerDocs]);
+    return availableDocs.filter((d) => set.has(d._id || d.id || d.name));
+  }, [availableDocs, selectedIds, hasActiveFilters, filteredPickerDocs]);
 
   const toggleDocSelection = (docId) => {
     setSelectedIds((prev) =>
@@ -261,8 +192,8 @@ export default function MultiBillRagRoom({
   };
 
   const handleSelectFiltered = () => {
-    const targetList = hasActiveFilters ? filteredPickerDocs : documents;
-    setSelectedIds(targetList.map((d) => d._id || d.id));
+    const targetList = hasActiveFilters ? filteredPickerDocs : availableDocs;
+    setSelectedIds(targetList.map((d) => d._id || d.id || d.name));
   };
 
   const handleClearSelection = () => {
@@ -284,7 +215,13 @@ export default function MultiBillRagRoom({
     setPrompt('');
     setSending(true);
 
-    const fallback = buildMultiBillAnswer(cleanQ, activeContextDocs);
+    const effectiveContext =
+      activeContextDocs.length > 0 ? activeContextDocs : ragSearchPool;
+    const fallback = answerMultiBillQuestion(
+      cleanQ,
+      effectiveContext,
+      ragSearchPool
+    );
 
     try {
       const token = localStorage.getItem('idp_token');
@@ -301,15 +238,18 @@ export default function MultiBillRagRoom({
             fromDate: fromDate || null,
             toDate: toDate || null
           },
-          documentIds: activeContextDocs.map((d) => d._id || d.id),
+          documentIds: effectiveContext.map((d) => d._id || d.id),
           document_context: JSON.stringify(
-            activeContextDocs.map((d) => ({
+            effectiveContext.map((d) => ({
               id: d._id || d.id,
               name: d.name,
               vendor: d.vendor,
+              billTo: d.billTo,
+              invoiceNumber: d.invoiceNumber,
               date: d.date,
               total: d.total,
-              status: normalizeDocStatus(d.status)
+              status: normalizeDocStatus(d.status),
+              rawText: d.rawText
             }))
           )
         },
@@ -353,7 +293,7 @@ export default function MultiBillRagRoom({
             Ask My Bills (Multi-Receipt RAG)
           </h1>
           <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-            {activeContextDocs.length} of {documents.length} bills in context
+            {activeContextDocs.length} of {availableDocs.length} bills in context
           </span>
         </div>
 
@@ -437,7 +377,6 @@ export default function MultiBillRagRoom({
                     WebkitTextFillColor: '#0f172a'
                   }}
                   className="w-full !bg-stone-50 !text-slate-900 border border-stone-300 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500"
-
                 />
               </div>
               <div className="space-y-1">
@@ -452,7 +391,6 @@ export default function MultiBillRagRoom({
                     WebkitTextFillColor: '#0f172a'
                   }}
                   className="w-full !bg-stone-50 !text-slate-900 border border-stone-300 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500"
-
                 />
               </div>
             </div>
@@ -464,11 +402,11 @@ export default function MultiBillRagRoom({
               onChange={(e) => setDocSearch(e.target.value)}
               placeholder="Filter receipts or suppliers..."
               style={{
-                backgroundColor: '#0f172a',
-                color: '#f1f5f9',
-                WebkitTextFillColor: '#f1f5f9'
+                backgroundColor: '#fafaf9',
+                color: '#0f172a',
+                WebkitTextFillColor: '#0f172a'
               }}
-              className="w-full !bg-slate-900 !text-slate-100 border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
+              className="w-full !bg-stone-50 !text-slate-900 border border-stone-300 rounded-xl px-3 py-1.5 text-xs placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
 
@@ -488,7 +426,7 @@ export default function MultiBillRagRoom({
               </div>
             ) : (
               filteredPickerDocs.map((doc) => {
-                const docId = doc._id || doc.id;
+                const docId = doc._id || doc.id || doc.name;
                 const checked = selectedIds.includes(docId);
                 const docStatus = normalizeDocStatus(doc.status);
                 return (
@@ -611,11 +549,11 @@ export default function MultiBillRagRoom({
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Ask across all selected bills (totals, suppliers, status, comparisons)..."
                 style={{
-                  backgroundColor: '#0f172a',
-                  color: '#f1f5f9',
-                  WebkitTextFillColor: '#f1f5f9'
+                  backgroundColor: '#fafaf9',
+                  color: '#0f172a',
+                  WebkitTextFillColor: '#0f172a'
                 }}
-                className="flex-1 min-w-0 !bg-slate-900 !text-slate-100 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs sm:text-sm placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
+                className="flex-1 min-w-0 !bg-stone-50 !text-slate-900 border border-stone-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
               />
               <button
                 type="submit"
