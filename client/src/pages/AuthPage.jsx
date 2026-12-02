@@ -1,21 +1,60 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { redirectAfterAuth } from '../utils/authRedirect';
 
 const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 
+const ROLES = [
+  {
+    id: 'merchant',
+    label: 'Merchant',
+    description: 'Scan bills, track receipts & run RAG Q&A'
+  },
+  {
+    id: 'admin',
+    label: 'Admin',
+    description: 'Manage users, approvals & audit logs'
+  }
+];
+
 const AuthPage = ({ defaultMode = 'login' }) => {
-  const [isLogin, setIsLogin] = useState(defaultMode !== 'signup');
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const deriveLoginMode = (pathname, modeProp) => {
+    if (pathname?.endsWith('/signup')) return false;
+    if (pathname?.endsWith('/login')) return true;
+    return modeProp !== 'signup';
+  };
+
+  const [isLogin, setIsLogin] = useState(() =>
+    deriveLoginMode(location.pathname, defaultMode)
+  );
+  const [role, setRole] = useState('merchant');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const navigate = useNavigate();
 
   useEffect(() => {
-    setIsLogin(defaultMode !== 'signup');
+    setIsLogin(deriveLoginMode(location.pathname, defaultMode));
     setError('');
-  }, [defaultMode]);
+  }, [defaultMode, location.pathname, location.search]);
+
+  const handleToggleMode = () => {
+    const nextIsLogin = !isLogin;
+    setIsLogin(nextIsLogin);
+    setError('');
+
+    const targetAuthPath = nextIsLogin ? '/login' : '/signup';
+    if (location.pathname !== targetAuthPath) {
+      navigate(`${targetAuthPath}${location.search || ''}`, {
+        state: location.state,
+        replace: true
+      });
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -25,8 +64,8 @@ const AuthPage = ({ defaultMode = 'login' }) => {
     try {
       const endpoint = isLogin ? '/api/auth/login' : '/api/auth/register';
       const payload = isLogin
-        ? { email, password }
-        : { name, email, password };
+        ? { email, password, role }
+        : { name, email, password, role };
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
@@ -41,20 +80,34 @@ const AuthPage = ({ defaultMode = 'login' }) => {
         return;
       }
 
+      const resolvedRole = (data.user?.role || role).toLowerCase();
+
+      if (isLogin && data.user?.role && data.user.role.toLowerCase() !== role) {
+        setError(`This account is registered as "${data.user.role}". Please select the matching role.`);
+        setLoading(false);
+        return;
+      }
+
       if (data.token) {
         localStorage.setItem('idp_token', data.token);
       }
-      if (data.user) {
-        localStorage.setItem('idp_user', JSON.stringify(data.user));
-      }
 
-      navigate('/dashboard');
-    } catch (err) {
-      setError('Cannot reach server at http://localhost:5000. Make sure Express is running.');
+      const storedUser = {
+        ...(data.user || { name, email }),
+        role: resolvedRole
+      };
+      localStorage.setItem('idp_user', JSON.stringify(storedUser));
+      localStorage.setItem('idp_role', resolvedRole);
+
+      redirectAfterAuth(navigate, location, resolvedRole);
+    } catch {
+      setError(`Cannot reach server at ${API_BASE}. Make sure Express is running.`);
     } finally {
       setLoading(false);
     }
   };
+
+  const activeRoleMeta = ROLES.find((r) => r.id === role) || ROLES[0];
 
   return (
     <div className="relative min-h-screen bg-slate-950 text-slate-100 font-sans selection:bg-indigo-500 selection:text-white flex items-center justify-center p-6 overflow-hidden">
@@ -73,8 +126,8 @@ const AuthPage = ({ defaultMode = 'login' }) => {
       </div>
 
       {/* High-Contrast Auth Card */}
-      <div className="relative z-10 w-full max-w-md bg-slate-900/90 border border-slate-800/90 backdrop-blur-xl p-8 rounded-2xl shadow-2xl">
-        <div className="text-center mb-8">
+      <div className="relative z-10 w-full max-w-md bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 border border-slate-800/90 backdrop-blur-xl p-8 rounded-2xl shadow-2xl">
+        <div className="text-center mb-6">
           <h2 className="text-3xl font-bold text-white tracking-tight">
             {isLogin ? 'Welcome back' : 'Create an account'}
           </h2>
@@ -88,6 +141,47 @@ const AuthPage = ({ defaultMode = 'login' }) => {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Role Selector */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-sm font-medium text-slate-200">
+                {isLogin ? 'Sign in as' : 'Select Role'}
+              </label>
+              <span className="text-xs text-indigo-300 font-medium capitalize">
+                {activeRoleMeta.label} Mode
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 p-1 rounded-xl bg-slate-950/90 border border-slate-800">
+              {ROLES.map((item) => {
+                const active = role === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setRole(item.id);
+                      setError('');
+                    }}
+                    className={`py-2 px-3 rounded-lg text-sm font-semibold transition flex items-center justify-center gap-2 ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
+                        : 'text-slate-400 hover:text-white hover:bg-slate-900/80'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        active ? 'bg-emerald-300' : 'bg-slate-600'
+                      }`}
+                    />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-slate-400 mt-1.5">{activeRoleMeta.description}</p>
+          </div>
+
           {!isLogin && (
             <div>
               <label className="block text-sm font-medium text-slate-200 mb-1">
@@ -98,7 +192,7 @@ const AuthPage = ({ defaultMode = 'login' }) => {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+                className="w-full px-4 py-2.5 rounded-lg bg-stone-50 text-slate-900 placeholder:text-slate-500 border border-stone-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
                 placeholder="John Doe"
               />
             </div>
@@ -113,7 +207,7 @@ const AuthPage = ({ defaultMode = 'login' }) => {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+              className="w-full px-4 py-2.5 rounded-lg bg-stone-50 text-slate-900 placeholder:text-slate-500 border border-stone-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
               placeholder="you@example.com"
             />
           </div>
@@ -128,7 +222,7 @@ const AuthPage = ({ defaultMode = 'login' }) => {
               minLength={6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+              className="w-full px-4 py-2.5 rounded-lg bg-stone-50 text-slate-900 placeholder:text-slate-500 border border-stone-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
               placeholder="••••••••"
             />
           </div>
@@ -138,7 +232,11 @@ const AuthPage = ({ defaultMode = 'login' }) => {
             disabled={loading}
             className="w-full bg-indigo-600 text-white font-semibold py-3 rounded-lg hover:bg-indigo-500 disabled:opacity-60 transition shadow-lg shadow-indigo-600/30"
           >
-            {loading ? 'Please wait...' : isLogin ? 'Sign In' : 'Sign Up'}
+            {loading
+              ? 'Please wait...'
+              : isLogin
+              ? `Sign In as ${activeRoleMeta.label}`
+              : `Sign Up as ${activeRoleMeta.label}`}
           </button>
         </form>
 
@@ -146,10 +244,7 @@ const AuthPage = ({ defaultMode = 'login' }) => {
           {isLogin ? "Don't have an account? " : 'Already have an account? '}
           <button
             type="button"
-            onClick={() => {
-              setIsLogin(!isLogin);
-              setError('');
-            }}
+            onClick={handleToggleMode}
             className="text-indigo-400 hover:text-indigo-300 font-semibold hover:underline"
           >
             {isLogin ? 'Sign up now' : 'Log in instead'}

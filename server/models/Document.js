@@ -41,6 +41,7 @@ const documentSchema = new mongoose.Schema(
     },
     status: {
       type: String,
+      enum: ['Completed', 'Pending'],
       default: 'Completed'
     }
   },

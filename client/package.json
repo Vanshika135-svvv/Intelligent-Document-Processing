@@ -12,6 +12,7 @@
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^1.57.0",
     "postcss": "^8.5.31",
+    "qrcode": "^1.5.4",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "^7.18.4",

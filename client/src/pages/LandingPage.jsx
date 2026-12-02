@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 
 const MONTHLY_BILL_TREND = [
   { month: 'Jun', billsAmt: 42, salesAmt: 68, trendPct: '62%' },
@@ -17,10 +17,236 @@ const EXPENSE_BREAKDOWN = [
   { label: 'Line-Item Reimbursements', value: '₹19,800', share: 26, tone: 'bg-violet-400' }
 ];
 
+const QUICK_ACCESS_CARDS = [
+  {
+    badge: 'Scan',
+    badgeTone: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/25',
+    title: 'Upload Receipt or PDF',
+    detail: 'Auto-read vendor, line items, tax & grand total in seconds.',
+    actionLabel: 'Scan Bill →',
+    target: { path: '/workspace', state: { tab: 'workspace' } }
+  },
+  {
+    badge: 'Track',
+    badgeTone: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25',
+    title: 'Completed & Pending Bills',
+    detail: 'Filter bills by supplier, format, status & amount with ease.',
+    actionLabel: 'View Bills →',
+    target: { path: '/dashboard', state: { tab: 'documents' } }
+  },
+  {
+    badge: 'Growth',
+    badgeTone: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/25',
+    title: 'Bar & Line Bill Charts',
+    detail: 'Switch views across Week, Month & Year merchant trends.',
+    actionLabel: 'See Charts →',
+    target: { path: '/dashboard', state: { tab: 'analytics' } }
+  },
+  {
+    badge: 'Q&A',
+    badgeTone: 'bg-violet-500/15 text-violet-300 border-violet-500/25',
+    title: 'Ask Past Bills (RAG)',
+    detail: 'Check totals, items & history from weeks or months back.',
+    actionLabel: 'Ask AI →',
+    target: { path: '/dashboard', state: { tab: 'workspace', openRag: true } }
+  }
+];
+
+const WORKFLOW_STEPS = [
+  {
+    step: '01',
+    tabLabel: 'Upload & Scan',
+    title: 'Drop Any Receipt Photo or PDF',
+    subtitle: 'No templates, rigid layouts, or manual sorting required.',
+    description:
+      'Snap a quick photo of a paper receipt or upload a supplier PDF invoice. Automatic image cleanup straightens angled shots and prepares every line for reading.',
+    highlights: [
+      'Supports JPG, PNG, WEBP & multi-page PDFs',
+      'Mark bills as Completed or Pending right on upload',
+      'Private per-merchant workspace isolation'
+    ],
+    ctaLabel: 'Open Bill Scanner',
+    target: { path: '/workspace', state: { tab: 'workspace' } }
+  },
+  {
+    step: '02',
+    tabLabel: 'Auto-Extract',
+    title: 'Instant Totals, Vendors & Line Items',
+    subtitle: 'Turn messy paper and PDFs into clean financial cards.',
+    description:
+      'Layout-aware AI reads supplier names, invoice dates, tax/GST lines, discounts, and itemized quantities in seconds so you never type bills by hand again.',
+    highlights: [
+      'Extracts vendor name, date, subtotal, tax & grand total',
+      'Clean itemized table with quantity, rate & line amount',
+      'One-click PDF statement & summary export'
+    ],
+    ctaLabel: 'Explore Dashboard',
+    target: { path: '/dashboard', state: { tab: 'documents' } }
+  },
+  {
+    step: '03',
+    tabLabel: 'Ask Past Bills',
+    title: 'Search Weeks, Months, or Years Back',
+    subtitle: 'Ask plain-English questions across your bill history.',
+    description:
+      'Every bill you upload stays searchable in your account history. Ask for a supplier total, check tax paid last quarter, or verify items from months ago.',
+    highlights: [
+      'Instant answers from your own uploaded bills',
+      'Filter analytics by merchant, status & Week / Month / Year',
+      'Switch between Bar and Line growth graphs anytime'
+    ],
+    ctaLabel: 'Try Ask My Bills',
+    target: { path: '/dashboard', state: { tab: 'workspace', openRag: true } }
+  }
+];
+
+const SAMPLE_RAG_PROMPTS = [
+  {
+    question: '“How much did we pay Aegis Technologies last quarter?”',
+    answer:
+      'Total paid: ₹84,560.00 across 1 verified invoice (INV-1048, dated 02 Oct 2026) • Status: Completed.'
+  },
+  {
+    question: '“Which bills are still marked as Pending this month?”',
+    answer:
+      'You have 2 Pending supplier bills totaling ₹19,420.00—filter by Pending in your Expense Tracker to review them.'
+  },
+  {
+    question: '“Show line items and tax from our latest receipt.”',
+    answer:
+      '4 line items extracted with Subtotal ₹672.82, Tax ₹52.70, Discount ₹4.00, and Grand Total ₹721.52.'
+  },
+  {
+    question: '“How did our monthly bill spend compare to sales in Nov?”',
+    answer:
+      'Nov bill volume reached 67 index units against 100 sales momentum (+24.8% net business margin).'
+  }
+];
+
+function extractLabel(rawValue) {
+  if (!rawValue || typeof rawValue !== 'string') return '';
+  const clean = rawValue.trim();
+  if (!clean || clean.toLowerCase() === 'guest') return '';
+  return clean.includes('@') ? clean.split('@')[0] : clean;
+}
+
+function readSignedInUser() {
+  try {
+    const token = localStorage.getItem('idp_token');
+    const hasToken = Boolean(token && String(token).trim());
+    const storedRole = String(localStorage.getItem('idp_role') || '').trim().toLowerCase();
+    const userKeys = ['idp_user', 'user', 'currentUser', 'authUser'];
+
+    for (const key of userKeys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        const role =
+          String(parsed?.role || parsed?.user?.role || storedRole || 'merchant')
+            .trim()
+            .toLowerCase() === 'admin'
+            ? 'admin'
+            : 'merchant';
+        const candidate =
+          parsed?.name ||
+          parsed?.fullName ||
+          parsed?.username ||
+          parsed?.email ||
+          parsed?.user?.name ||
+          parsed?.user?.email;
+        const label = extractLabel(candidate);
+        if (label) {
+          return { signedIn: true, name: label, role };
+        }
+        if (hasToken || parsed?.id || parsed?._id) {
+          return {
+            signedIn: true,
+            name: role === 'admin' ? 'Admin Account' : 'Merchant Account',
+            role
+          };
+        }
+      } else {
+        const label = extractLabel(raw);
+        const role = storedRole === 'admin' ? 'admin' : 'merchant';
+        if (label) {
+          return { signedIn: true, name: label, role };
+        }
+      }
+    }
+
+    const fallbackRole = storedRole === 'admin' ? 'admin' : 'merchant';
+    for (const directKey of ['idp_user_name', 'userName', 'name']) {
+      const label = extractLabel(localStorage.getItem(directKey));
+      if (label) {
+        return { signedIn: true, name: label, role: fallbackRole };
+      }
+    }
+
+    if (hasToken) {
+      return {
+        signedIn: true,
+        name: fallbackRole === 'admin' ? 'Admin Account' : 'Merchant Account',
+        role: fallbackRole
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  return { signedIn: false, name: '', role: 'merchant' };
+}
+
+function buildRedirectUrl(path, state) {
+  const params = new URLSearchParams();
+  params.set('next', path);
+  if (state?.tab) params.set('tab', state.tab);
+  if (state?.openRag) params.set('openRag', '1');
+  return `/login?${params.toString()}`;
+}
+
 export default function LandingPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const analyticsRef = useRef(null);
+  const [authInfo, setAuthInfo] = useState(readSignedInUser);
   const [graphActive, setGraphActive] = useState(false);
   const [runKey, setRunKey] = useState(0);
+  const [activeWorkflowIdx, setActiveWorkflowIdx] = useState(0);
+  const [isStepBoxPaused, setIsStepBoxPaused] = useState(false);
+  const [activePromptIdx, setActivePromptIdx] = useState(0);
+
+  const syncAuthState = useCallback(() => {
+    setAuthInfo(readSignedInUser());
+  }, []);
+
+  useEffect(() => {
+    syncAuthState();
+    window.addEventListener('storage', syncAuthState);
+    window.addEventListener('focus', syncAuthState);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncAuthState();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('storage', syncAuthState);
+      window.removeEventListener('focus', syncAuthState);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [location.pathname, location.key, syncAuthState]);
+
+  const navigateWithAuthGuard = (e, path, state = {}) => {
+    if (e) e.preventDefault();
+    const currentAuth = readSignedInUser();
+    setAuthInfo(currentAuth);
+    if (currentAuth.signedIn) {
+      navigate(path, { state });
+    } else {
+      navigate(buildRedirectUrl(path, state), {
+        state: { redirectTo: path, redirectState: state }
+      });
+    }
+  };
 
   const triggerGraphAnimation = () => {
     setGraphActive(false);
@@ -31,6 +257,14 @@ export default function LandingPage() {
       });
     });
   };
+
+  useEffect(() => {
+    if (isStepBoxPaused) return undefined;
+    const timer = setInterval(() => {
+      setActiveWorkflowIdx((prev) => (prev + 1) % WORKFLOW_STEPS.length);
+    }, 3600);
+    return () => clearInterval(timer);
+  }, [isStepBoxPaused]);
 
   useEffect(() => {
     const node = analyticsRef.current;
@@ -57,8 +291,12 @@ export default function LandingPage() {
     return `${x},${y}`;
   }).join(' ');
 
+  const currentStep = WORKFLOW_STEPS[activeWorkflowIdx];
+  const currentPrompt = SAMPLE_RAG_PROMPTS[activePromptIdx];
+  const roleLabel = authInfo.role === 'admin' ? 'Admin' : 'Merchant';
+
   return (
-    <div className="relative min-h-screen bg-slate-950 text-slate-100 font-sans selection:bg-indigo-500 selection:text-white">
+    <div className="relative min-h-screen bg-slate-950 text-slate-100 font-sans selection:bg-indigo-500 selection:text-white overflow-x-clip">
       <style>{`
         @keyframes drawLinePath {
           0% {
@@ -101,7 +339,6 @@ export default function LandingPage() {
 
       {/* Animated Gen-Z Dev Background */}
       <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
-        {/* Moving Cyber Grid */}
         <div
           className="absolute inset-0 animate-dev-grid opacity-70"
           style={{
@@ -109,355 +346,397 @@ export default function LandingPage() {
             WebkitMaskImage: 'radial-gradient(ellipse at center, black 35%, transparent 80%)'
           }}
         />
-        {/* Floating Aurora Glow Orbs */}
         <div className="absolute -top-24 -left-24 w-96 h-96 bg-indigo-600/25 rounded-full blur-[110px] animate-blob" />
         <div className="absolute top-1/3 -right-24 w-[28rem] h-[28rem] bg-cyan-500/20 rounded-full blur-[120px] animate-blob-delayed" />
         <div className="absolute -bottom-32 left-1/3 w-96 h-96 bg-fuchsia-600/20 rounded-full blur-[120px] animate-blob-slow" />
       </div>
 
-      {/* Existing Page Content */}
       <div className="relative z-10">
         {/* Navigation Header */}
-        <header className="border-b border-slate-800/80 px-6 lg:px-10 py-4 flex justify-between items-center sticky top-0 bg-slate-950/90 backdrop-blur-md z-40">
+        <header className="border-b border-slate-800/80 px-6 lg:px-10 py-3.5 flex justify-between items-center sticky top-0 bg-gradient-to-r from-cyan-950/70 via-slate-950/95 to-purple-950/70 backdrop-blur-md z-40">
           <Link to="/" className="flex items-center space-x-3">
             <div className="bg-indigo-600 text-white font-extrabold px-3.5 py-2 rounded-xl text-base tracking-wider shadow-lg shadow-indigo-500/20">
               IDP
             </div>
             <div>
-              <h1 className="text-sm sm:text-base font-bold text-white tracking-wide">
-                Intelligent Document Processing
+              <h1 className="text-base sm:text-lg font-bold text-white tracking-wide">
+                DocuPulse AI
               </h1>
-              <p className="text-[10px] text-indigo-400 font-semibold tracking-widest uppercase">
-                Merchant &amp; Finance Automation Suite
+              <p className="text-xs text-indigo-300 font-semibold tracking-wider uppercase">
+                Merchant Bill &amp; Expense Hub
               </p>
             </div>
           </Link>
 
-          <nav className="hidden md:flex items-center space-x-7 text-xs font-medium text-slate-300">
-            <a href="#solutions" className="hover:text-indigo-400 transition">Solutions</a>
-            <a href="#how-it-works" className="hover:text-indigo-400 transition">How It Works</a>
-            <a href="#rag-history" className="hover:text-indigo-400 transition">Past-Bill RAG</a>
+          <nav className="hidden md:flex items-center space-x-7 text-sm font-medium text-slate-300">
+            <a href="#quick-actions" className="hover:text-indigo-400 transition">Features</a>
+            <a href="#workflow" className="hover:text-indigo-400 transition">How It Works</a>
+            <a href="#rag-history" className="hover:text-indigo-400 transition">Ask Bills</a>
             <a href="#analytics" className="hover:text-indigo-400 transition">Analytics</a>
-            <a href="#accuracy" className="hover:text-indigo-400 transition">Accuracy</a>
-            <Link to="/dashboard" className="hover:text-indigo-400 transition">Dashboard</Link>
+            <button
+              type="button"
+              onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+              className="hover:text-indigo-400 transition"
+            >
+              Dashboard
+            </button>
           </nav>
 
           <div className="flex items-center space-x-2.5">
-            <Link
-              to="/login"
-              className="text-xs font-semibold text-slate-300 hover:text-white px-3 py-2 transition"
+            {!authInfo.signedIn ? (
+              <>
+                <Link
+                  to="/login"
+                  className="text-xs sm:text-sm font-semibold text-slate-300 hover:text-white px-3 py-2 transition"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  to="/signup"
+                  className="hidden sm:inline-block bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition"
+                >
+                  Sign Up
+                </Link>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+                className="hidden sm:inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-emerald-300 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                <span>{authInfo.name} ({roleLabel})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => navigateWithAuthGuard(e, '/workspace', { tab: 'workspace' })}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold px-4 sm:px-5 py-2.5 rounded-xl transition shadow-lg shadow-indigo-600/30"
             >
-              Sign In
-            </Link>
-            <Link
-              to="/signup"
-              className="hidden sm:inline-block bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-semibold px-4 py-2 rounded-xl transition"
-            >
-              Sign Up
-            </Link>
-            <Link
-              to="/workspace"
-              className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 sm:px-5 py-2.5 rounded-xl transition shadow-lg shadow-indigo-600/30"
-            >
-              Upload a Bill →
-            </Link>
+              Scan a Bill →
+            </button>
           </div>
         </header>
 
         {/* Hero Section */}
-        <section className="max-w-7xl mx-auto px-6 pt-16 pb-14 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <div className="inline-flex items-center space-x-2 bg-indigo-500/10 border border-indigo-500/20 px-3.5 py-1.5 rounded-full text-xs font-semibold text-indigo-300">
+        <section className="max-w-7xl mx-auto px-6 pt-10 pb-16 lg:pt-12 lg:pb-20 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          <div className="lg:col-span-7 space-y-5">
+            <div className="inline-flex items-center space-x-2 bg-indigo-500/10 border border-indigo-500/20 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold text-indigo-300">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Built for Merchants, Accountants &amp; Business Teams</span>
+              <span>
+                {authInfo.signedIn
+                  ? `Active ${roleLabel} Session: ${authInfo.name} • Direct Hub Access Ready`
+                  : 'Built for Merchants, Admins & Finance Teams'}
+              </span>
             </div>
 
-            <h2 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-tight">
+            <h2 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.12]">
               Turn Bills, Invoices &amp; Receipts Into{' '}
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 to-sky-400">
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 via-cyan-300 to-emerald-300">
                 Instant Business Answers.
               </span>
             </h2>
 
-            <p className="text-sm sm:text-base text-slate-400 leading-relaxed max-w-xl">
-              Stop typing supplier bills by hand. Upload any receipt image or PDF—our layout-aware AI extracts vendors, line items, taxes, and totals automatically, and lets you ask questions about expenses from weeks, months, or a year ago.
+            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
+              Upload any receipt photo or PDF and let AI extract vendors, line items, taxes, and totals automatically—then ask questions about expenses from weeks, months, or years ago. Track Completed or Pending bills, filter large histories, and export clean PDF statements in one private merchant hub.
             </p>
 
             <div className="flex flex-wrap gap-3.5 pt-1">
-              <Link
-                to="/workspace"
-                className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-6 py-3.5 rounded-xl transition shadow-xl shadow-indigo-600/20 text-sm"
+              <button
+                type="button"
+                onClick={(e) => navigateWithAuthGuard(e, '/workspace', { tab: 'workspace' })}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-6 py-3 rounded-xl transition shadow-xl shadow-indigo-600/25 text-sm sm:text-base"
               >
-                Upload Invoice or Receipt
-              </Link>
-              <Link
-                to="/dashboard"
-                className="bg-slate-900 hover:bg-slate-800 text-slate-200 font-semibold px-6 py-3.5 rounded-xl transition border border-slate-700 text-sm"
+                Start Scanning Bills
+              </button>
+              <button
+                type="button"
+                onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+                className="bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 hover:bg-slate-800 text-slate-100 font-semibold px-6 py-3 rounded-xl transition border border-slate-700 text-sm sm:text-base"
               >
-                Open Merchant Dashboard
-              </Link>
+                {authInfo.signedIn && authInfo.role === 'admin'
+                  ? 'Open Admin Dashboard'
+                  : 'Open Merchant Dashboard'}
+              </button>
             </div>
 
-            {/* Quick Trust Strip */}
-            <div className="flex flex-wrap items-center gap-6 pt-3 text-xs text-slate-400">
-              <span className="flex items-center gap-1.5">
-                <strong className="text-white">JPG • PNG • PDF</strong> supported
-              </span>
-              <span className="flex items-center gap-1.5">
-                <strong className="text-emerald-400">97.0%</strong> layout accuracy
-              </span>
-              <span className="flex items-center gap-1.5">
-                <strong className="text-indigo-300">Zero</strong> manual templates
-              </span>
+            <div className="flex flex-wrap items-center gap-6 pt-3 text-xs sm:text-sm text-slate-300">
+              <span><strong className="text-white">JPG • PNG • PDF</strong> supported</span>
+              <span><strong className="text-emerald-400">97.0%</strong> layout accuracy</span>
+              <span><strong className="text-indigo-300">Role-Based</strong> Merchant &amp; Admin hub</span>
             </div>
           </div>
 
           {/* Hero Live Merchant Preview Card */}
           <div className="lg:col-span-5">
-            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-4">
-              <div className="flex justify-between items-center pb-3.5 border-b border-slate-800">
+            <div className="bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-3.5 backdrop-blur-xl">
+              <div className="flex justify-between items-center pb-3 border-b border-slate-800">
                 <div>
-                  <span className="text-xs font-bold text-white block">Live Bill Extraction</span>
-                  <span className="text-[11px] text-slate-400">Tax_Invoice_Aegis_Tech.pdf</span>
+                  <span className="text-sm sm:text-base font-bold text-white block">Live Bill Snapshot</span>
+                  <span className="text-xs sm:text-sm text-slate-400">Tax_Invoice_Aegis_Tech.pdf</span>
                 </div>
-                <span className="text-[11px] font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">
-                  97.0% Verified
+                <span className="text-xs sm:text-sm font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+                  Completed • 97.0%
                 </span>
               </div>
 
-              <div className="space-y-2.5">
-                <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 flex justify-between items-center">
-                  <span className="text-xs text-slate-400">Supplier / Vendor</span>
-                  <span className="text-xs font-bold text-indigo-300">Aegis Technologies Pvt Ltd</span>
+              <div className="space-y-2 text-xs sm:text-sm">
+                <div className="p-3 bg-gradient-to-r from-cyan-950/40 via-slate-950/90 to-purple-950/40 rounded-xl border border-slate-800 flex justify-between items-center gap-2">
+                  <span className="text-slate-400 shrink-0">Supplier / Store</span>
+                  <span className="font-bold text-indigo-300 text-right">Aegis Technologies Pvt Ltd</span>
                 </div>
-                <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 flex justify-between items-center">
-                  <span className="text-xs text-slate-400">Invoice Date &amp; ID</span>
-                  <span className="text-xs font-medium text-slate-200">02 Oct 2026 • INV-1048</span>
+                <div className="p-3 bg-gradient-to-r from-cyan-950/40 via-slate-950/90 to-purple-950/40 rounded-xl border border-slate-800 flex justify-between items-center gap-2">
+                  <span className="text-slate-400 shrink-0">Bill Date &amp; Ref</span>
+                  <span className="font-medium text-slate-200 text-right">02 Oct 2026 • INV-1048</span>
                 </div>
-                <div className="p-3 bg-indigo-950/40 rounded-xl border border-indigo-500/30 flex justify-between items-center">
-                  <span className="text-xs text-indigo-300 font-medium">Total Payable</span>
-                  <span className="text-base font-extrabold text-white">₹84,560.00</span>
+                <div className="p-3 bg-gradient-to-r from-cyan-950/40 via-slate-950/90 to-purple-950/40 rounded-xl border border-slate-800 flex justify-between items-center gap-2">
+                  <span className="text-slate-400 shrink-0">Payment Status</span>
+                  <span className="font-semibold text-emerald-300 text-right">Completed • PDF Ready</span>
+                </div>
+                <div className="p-3.5 bg-gradient-to-r from-indigo-950/70 to-emerald-950/40 rounded-xl border border-indigo-500/30 flex justify-between items-center gap-2">
+                  <span className="text-indigo-200 font-semibold shrink-0">Grand Total</span>
+                  <span className="text-base sm:text-lg font-extrabold text-white tabular-nums">₹84,560.00</span>
                 </div>
               </div>
 
-              {/* Mini RAG History Preview */}
-              <div className="pt-3 border-t border-slate-800 space-y-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-                  Instant RAG History Query
-                </span>
-                <div className="bg-indigo-600/20 border border-indigo-500/30 rounded-xl px-3.5 py-2 text-xs text-indigo-200">
-                  “How much did we pay Aegis Technologies last quarter?”
-                </div>
-                <div className="bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-300 leading-relaxed">
-                  Total paid: <strong className="text-emerald-400">₹84,560.00</strong> (Invoice INV-1048, dated 02 Oct 2026). Saved &amp; indexed in MongoDB Atlas.
-                </div>
+              <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs sm:text-sm text-slate-400">
+                <span>4 line items &amp; tax fields extracted</span>
+                <button
+                  type="button"
+                  onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+                  className="text-cyan-300 hover:text-cyan-200 font-semibold"
+                >
+                  View in Hub →
+                </button>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Quick-Links Strip for Merchants */}
-        <section className="max-w-7xl mx-auto px-6 pb-16">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {[
-              {
-                title: 'Upload Bill / PDF',
-                desc: 'Extract fields & line items',
-                to: '/workspace',
-                badge: 'Start Here'
-              },
-              {
-                title: 'Merchant Dashboard',
-                desc: 'Track all processed records',
-                to: '/dashboard',
-                badge: 'Overview'
-              },
-              {
-                title: 'Ask Past Bills (RAG)',
-                desc: 'Query weeks or months back',
-                to: '/workspace',
-                badge: 'AI Search'
-              },
-              {
-                title: 'Account &amp; Sync',
-                desc: 'Save history to MongoDB',
-                to: '/login',
-                badge: 'Cloud'
-              }
-            ].map((item, idx) => (
-              <Link
-                key={idx}
-                to={item.to}
-                className="group bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-indigo-500/50 rounded-2xl p-4 transition flex flex-col justify-between"
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
-                    {item.badge}
-                  </span>
-                  <span className="text-slate-500 group-hover:text-indigo-400 transition text-sm">→</span>
-                </div>
-                <div>
-                  <h3
-                    className="text-sm font-bold text-white"
-                    dangerouslySetInnerHTML={{ __html: item.title }}
-                  />
-                  <p className="text-xs text-slate-400 mt-0.5">{item.desc}</p>
-                </div>
-              </Link>
-            ))}
-          </div>
-        </section>
-
-        {/* Merchant Solutions Section */}
-        <section id="solutions" className="py-20 bg-slate-900/40 border-t border-slate-800/80">
-          <div className="max-w-7xl mx-auto px-6">
-            <div className="text-center max-w-2xl mx-auto mb-14">
-              <h2 className="text-xs font-bold uppercase tracking-widest text-indigo-400 mb-3">
-                Built for Daily Business Operations
-              </h2>
-              <h3 className="text-3xl font-extrabold text-white">
-                Everything Merchants Need to Manage Bills Effortlessly
-              </h3>
-              <p className="text-sm text-slate-400 mt-2">
-                Designed to save hours of bookkeeping every week—without rigid templates or manual sorting.
+        {/* Next Section: Expanded 4-Card Merchant Highlights Grid */}
+        <section id="quick-actions" className="py-14 border-t border-slate-800/80 bg-slate-900/25">
+          <div className="max-w-7xl mx-auto px-6 space-y-6">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <span className="text-xs sm:text-sm font-bold uppercase tracking-widest text-cyan-300">
+                  Merchant Toolkit
+                </span>
+                <h3 className="text-2xl sm:text-3xl font-extrabold text-white mt-1">
+                  Jump Straight Into What You Need
+                </h3>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-400">
+                Every tool is built to keep bill tracking fast, clean, and private to your account.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-7">
-              <div className="bg-slate-900 border border-slate-800 p-7 rounded-2xl hover:border-indigo-500/50 transition">
-                <div className="w-11 h-11 bg-indigo-600/15 text-indigo-400 rounded-xl flex items-center justify-center font-bold text-base mb-4">
-                  01
-                </div>
-                <h4 className="text-lg font-bold text-white mb-2">Any Receipt or Invoice Format</h4>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Upload phone photos (JPG, PNG, WEBP) or digital PDFs. OpenCV image cleanup and LayoutLMv3 spatial AI read tilted scans, multi-line headers, and itemized tables accurately.
-                </p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 p-7 rounded-2xl hover:border-indigo-500/50 transition">
-                <div className="w-11 h-11 bg-emerald-500/15 text-emerald-400 rounded-xl flex items-center justify-center font-bold text-base mb-4">
-                  02
-                </div>
-                <h4 className="text-lg font-bold text-white mb-2">Ask Weeks, Months, or Years Back</h4>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Every bill is indexed with 384-D semantic vectors in MongoDB Atlas. Ask natural questions about past supplier totals, tax paid, or specific items anytime you need answers.
-                </p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 p-7 rounded-2xl hover:border-indigo-500/50 transition">
-                <div className="w-11 h-11 bg-sky-500/15 text-sky-400 rounded-xl flex items-center justify-center font-bold text-base mb-4">
-                  03
-                </div>
-                <h4 className="text-lg font-bold text-white mb-2">Clean Tables &amp; Instant Export</h4>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Review structured key-value cards and line-item tables in seconds, then copy or export clean JSON payloads straight into your accounting or ERP workflow.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* How It Works (3 Simple Steps) */}
-        <section id="how-it-works" className="py-20 border-t border-slate-800/80">
-          <div className="max-w-7xl mx-auto px-6">
-            <div className="text-center max-w-2xl mx-auto mb-14">
-              <h2 className="text-xs font-bold uppercase tracking-widest text-indigo-400 mb-3">
-                Simple 3-Step Workflow
-              </h2>
-              <h3 className="text-3xl font-extrabold text-white">
-                From Paper Bill to Searchable Record in Seconds
-              </h3>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <div className="bg-slate-900/70 border border-slate-800 p-6 rounded-2xl">
-                <span className="text-xs font-bold text-indigo-400 uppercase">Step 1 • Upload</span>
-                <h4 className="text-base font-bold text-white mt-1.5">Drop Your Image or PDF</h4>
-                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                  Upload a supplier invoice, retail receipt, or purchase order in the Workspace—no formatting or template setup required.
-                </p>
-              </div>
-
-              <div className="bg-slate-900/70 border border-slate-800 p-6 rounded-2xl">
-                <span className="text-xs font-bold text-emerald-400 uppercase">Step 2 • Auto-Extract</span>
-                <h4 className="text-base font-bold text-white mt-1.5">Layout-Aware Parsing &amp; Save</h4>
-                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                  Our FastAPI + LayoutLMv3 engine extracts vendor names, dates, line items, and totals, saving everything securely to MongoDB Atlas.
-                </p>
-              </div>
-
-              <div className="bg-slate-900/70 border border-slate-800 p-6 rounded-2xl">
-                <span className="text-xs font-bold text-sky-400 uppercase">Step 3 • Ask &amp; Export</span>
-                <h4 className="text-base font-bold text-white mt-1.5">Query History with RAG Chat</h4>
-                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                  Use the built-in RAG Chat Room to verify totals, compare line items, or look up past bills from weeks, months, or a year ago.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Historical RAG Use Cases */}
-        <section id="rag-history" className="py-20 bg-slate-900/40 border-t border-slate-800/80">
-          <div className="max-w-5xl mx-auto px-6">
-            <div className="bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-900 border border-indigo-500/25 rounded-3xl p-8 sm:p-10">
-              <div className="max-w-2xl mb-8">
-                <span className="text-xs font-bold uppercase tracking-widest text-indigo-400">
-                  Historical RAG Assistant
-                </span>
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-white mt-2">
-                  Ask Real Business Questions Anytime
-                </h3>
-                <p className="text-sm text-slate-300 mt-2">
-                  Instead of digging through folders of old PDFs and photos, just ask the RAG assistant in plain English:
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
-                {[
-                  '“What was the total amount on our last supplier invoice?”',
-                  '“List all line items and quantities from bills.jpg.”',
-                  '“Who is the vendor and what date was this receipt issued?”',
-                  '“How much tax or surcharge was charged on this bill?”'
-                ].map((q, i) => (
-                  <div
-                    key={i}
-                    className="bg-slate-950/80 border border-slate-800 rounded-xl px-4 py-3.5 text-slate-200 font-medium"
-                  >
-                    {q}
-                  </div>
-                ))}
-              </div>
-
-              <div className="mt-7">
-                <Link
-                  to="/workspace"
-                  className="inline-flex items-center bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-5 py-3 rounded-xl transition shadow-lg shadow-indigo-600/25"
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              {QUICK_ACCESS_CARDS.map((card) => (
+                <button
+                  key={card.title}
+                  type="button"
+                  onClick={(e) => navigateWithAuthGuard(e, card.target.path, card.target.state)}
+                  className="text-left group bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 hover:bg-slate-900 border border-slate-800 hover:border-indigo-500/50 rounded-2xl p-5 transition flex flex-col justify-between space-y-4 shadow-lg backdrop-blur-xl min-w-0"
                 >
-                  Try RAG Chat in Workspace →
-                </Link>
+                  <div className="space-y-2.5 min-w-0">
+                    <span
+                      className={`inline-block text-xs font-bold px-2.5 py-1 rounded-lg border ${card.badgeTone}`}
+                    >
+                      {card.badge}
+                    </span>
+                    <h4 className="text-base font-bold text-white leading-snug">
+                      {card.title}
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed">
+                      {card.detail}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs sm:text-sm font-semibold text-indigo-300 group-hover:text-cyan-300 transition">
+                    <span>{card.actionLabel}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Solutions & How It Works */}
+        <section id="workflow" className="py-16 border-t border-slate-800/80">
+          <div className="max-w-6xl mx-auto px-6 space-y-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <span className="text-xs sm:text-sm font-bold uppercase tracking-widest text-indigo-400">
+                  Solutions &amp; How It Works
+                </span>
+                <h3 className="text-2xl sm:text-3xl font-extrabold text-white mt-1">
+                  One Clean Flow from Receipt to Insight
+                </h3>
+              </div>
+
+              <div className="inline-flex flex-wrap rounded-2xl bg-gradient-to-br from-cyan-950/55 via-slate-900/95 to-purple-950/55 border border-slate-800 p-1.5 gap-1">
+                {WORKFLOW_STEPS.map((item, idx) => {
+                  const active = idx === activeWorkflowIdx;
+                  return (
+                    <button
+                      key={item.step}
+                      type="button"
+                      onClick={() => setActiveWorkflowIdx(idx)}
+                      className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
+                          : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <span className="text-xs opacity-80">{item.step}</span>
+                      <span>{item.tabLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              onMouseEnter={() => setIsStepBoxPaused(true)}
+              onMouseLeave={() => setIsStepBoxPaused(false)}
+              className="bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 hover:border-indigo-500/40 border border-slate-800 rounded-3xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center shadow-xl backdrop-blur-xl transition"
+            >
+              <div className="lg:col-span-7 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                  <div className="inline-flex items-center gap-2 font-bold text-cyan-300">
+                    <span>STEP {currentStep.step}</span>
+                    <span className="text-slate-600">•</span>
+                    <span className="text-slate-300 font-semibold">{currentStep.subtitle}</span>
+                  </div>
+                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-gradient-to-r from-cyan-950/70 via-slate-950/95 to-purple-950/70 border border-slate-700/80 text-slate-300">
+                    {isStepBoxPaused ? '⏸ Paused on Hover' : '▶ Auto-Cycling'}
+                  </span>
+                </div>
+
+                <h4 className="text-2xl sm:text-3xl font-extrabold text-white">{currentStep.title}</h4>
+                <p className="text-sm sm:text-base text-slate-300 leading-relaxed">{currentStep.description}</p>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      navigateWithAuthGuard(e, currentStep.target.path, currentStep.target.state)
+                    }
+                    className="inline-flex items-center bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl transition shadow-md shadow-indigo-600/25"
+                  >
+                    {currentStep.ctaLabel} →
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 bg-gradient-to-r from-cyan-950/70 via-slate-950/95 to-purple-950/70 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-indigo-300 block">
+                  Merchant Highlights
+                </span>
+                <ul className="space-y-2.5 text-xs sm:text-sm text-slate-200">
+                  {currentStep.highlights.map((pt) => (
+                    <li key={pt} className="flex items-start gap-2.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 mt-1.5 shrink-0" />
+                      <span>{pt}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Business Sales & Bill Analytics Section (Scroll- & Click-Animated Graph + Line Chart) */}
-        <section id="analytics" ref={analyticsRef} className="py-20 border-t border-slate-800/80">
+        {/* Interactive Past-Bill RAG Assistant Preview */}
+        <section id="rag-history" className="py-16 bg-slate-900/40 border-t border-slate-800/80">
+          <div className="max-w-6xl mx-auto px-6">
+            <div className="bg-gradient-to-br from-indigo-950/65 via-slate-900/95 to-slate-900/95 border border-indigo-500/25 rounded-3xl p-6 sm:p-9 space-y-6 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs sm:text-sm font-bold uppercase tracking-widest text-cyan-300">
+                    Ask Past &amp; Current Bills (RAG)
+                  </span>
+                  <h3 className="text-2xl sm:text-3xl font-extrabold text-white mt-1">
+                    Tap a Question to Preview Instant Bill Answers
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) =>
+                    navigateWithAuthGuard(e, '/dashboard', { tab: 'workspace', openRag: true })
+                  }
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl transition"
+                >
+                  Ask Your Own Bills →
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5 text-xs sm:text-sm">
+                  {SAMPLE_RAG_PROMPTS.map((item, idx) => {
+                    const isSelected = idx === activePromptIdx;
+                    return (
+                      <button
+                        key={item.question}
+                        type="button"
+                        onClick={() => setActivePromptIdx(idx)}
+                        className={`text-left rounded-xl px-4 py-3 font-medium border transition ${
+                          isSelected
+                            ? 'bg-indigo-600/25 border-indigo-400/60 text-white shadow-sm'
+                            : 'bg-slate-950/80 hover:bg-slate-900 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {item.question}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="lg:col-span-6 bg-gradient-to-r from-cyan-950/70 via-slate-950/95 to-purple-950/70 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+                  <div className="space-y-3 text-xs sm:text-sm">
+                    <div className="flex items-center justify-between text-xs sm:text-sm text-slate-400">
+                      <span className="font-semibold text-indigo-300">Sample Bill Q&amp;A</span>
+                      <span className="text-emerald-400">● Instant Retrieval</span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-indigo-600/15 border border-indigo-500/30 text-indigo-100 font-medium">
+                      {currentPrompt.question}
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 leading-relaxed">
+                      {currentPrompt.answer}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs sm:text-sm text-slate-400">
+                    <span>Works across receipts, PDFs &amp; date ranges</span>
+                    <button
+                      type="button"
+                      onClick={(e) => navigateWithAuthGuard(e, '/workspace', { tab: 'workspace' })}
+                      className="text-indigo-300 hover:text-indigo-200 font-semibold"
+                    >
+                      Launch Workspace →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Business Sales & Bill Analytics Section */}
+        <section id="analytics" ref={analyticsRef} className="py-16 border-t border-slate-800/80">
           <div className="max-w-7xl mx-auto px-6">
             <div className="text-center max-w-2xl mx-auto mb-12">
-              <h2 className="text-xs font-bold uppercase tracking-widest text-indigo-400 mb-3">
+              <h2 className="text-xs sm:text-sm font-bold uppercase tracking-widest text-indigo-400 mb-2">
                 Business &amp; Bill Analytics
               </h2>
               <h3 className="text-3xl font-extrabold text-white">
-                Monitor Sales, Bill Amounts &amp; Spending Trends in Real Time
+                Monitor Sales, Bill Amounts &amp; Spending Trends
               </h3>
-              <p className="text-sm text-slate-400 mt-2">
-                Visualize monthly sales flow, invoice totals, and expense categories with interactive graphs and line charts so business owners can spot spikes early.
+              <p className="text-sm sm:text-base text-slate-400 mt-2">
+                Spot spending spikes early with interactive monthly charts and category breakdowns.
               </p>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              {/* Left: Clickable & Scroll-Animated Sales + Bill Graph */}
               <div
                 onClick={triggerGraphAnimation}
                 role="button"
@@ -469,18 +748,18 @@ export default function LandingPage() {
                   }
                 }}
                 title="Click anywhere on this graph to replay the animation from start to end"
-                className="lg:col-span-7 bg-slate-900/90 hover:border-indigo-500/50 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between space-y-6 cursor-pointer transition select-none"
+                className="lg:col-span-7 bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 hover:border-indigo-500/50 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between space-y-6 cursor-pointer transition select-none"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <span className="text-xs font-bold text-white block">
+                    <span className="text-sm font-bold text-white block">
                       Sales &amp; Bill Volume Graph (6-Month View)
                     </span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-xs sm:text-sm text-slate-400">
                       Scroll into view or click graph to animate from start (Jun) to end (Nov)
                     </span>
                   </div>
-                  <div className="flex items-center gap-3 text-[11px]">
+                  <div className="flex items-center gap-3 text-xs sm:text-sm">
                     <span className="flex items-center gap-1.5 text-indigo-300">
                       <span className="w-2.5 h-2.5 rounded-sm bg-indigo-500" />
                       Bill Amounts
@@ -495,14 +774,13 @@ export default function LandingPage() {
                         e.stopPropagation();
                         triggerGraphAnimation();
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/30 text-[10px] font-semibold transition"
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/30 text-xs font-semibold transition"
                     >
                       ↻ Replay
                     </button>
                   </div>
                 </div>
 
-                {/* SVG Line Chart + Animated Bars from Start to End */}
                 <div
                   key={runKey}
                   className="relative bg-slate-950/75 border border-slate-800/90 rounded-2xl p-4 pt-6"
@@ -521,12 +799,10 @@ export default function LandingPage() {
                       </linearGradient>
                     </defs>
 
-                    {/* Grid reference lines */}
                     <line x1="20" y1="30" x2="580" y2="30" stroke="#1e293b" strokeDasharray="4 4" />
                     <line x1="20" y1="80" x2="580" y2="80" stroke="#1e293b" strokeDasharray="4 4" />
                     <line x1="20" y1="130" x2="580" y2="130" stroke="#1e293b" strokeDasharray="4 4" />
 
-                    {/* Bill Amount Bars rising sequentially from start to end */}
                     {MONTHLY_BILL_TREND.map((pt, i) => {
                       const barWidth = 34;
                       const gap = 92;
@@ -562,7 +838,6 @@ export default function LandingPage() {
                       );
                     })}
 
-                    {/* Base guide line */}
                     <polyline
                       fill="none"
                       stroke="rgba(148, 163, 184, 0.16)"
@@ -571,7 +846,6 @@ export default function LandingPage() {
                       points={linePoints}
                     />
 
-                    {/* Animated Sales Line drawing from start point to end point */}
                     <polyline
                       fill="none"
                       stroke="url(#salesLineGrad)"
@@ -582,7 +856,6 @@ export default function LandingPage() {
                       className={`sales-line-draw ${graphActive ? 'is-playing' : ''}`}
                     />
 
-                    {/* Moving tracer dot riding along the line from start to end */}
                     <circle
                       r="6"
                       fill="#34d399"
@@ -591,7 +864,6 @@ export default function LandingPage() {
                       className={`moving-line-head ${graphActive ? 'is-playing' : ''}`}
                     />
 
-                    {/* Data Points appearing along the line */}
                     {MONTHLY_BILL_TREND.map((pt, i) => {
                       const x = 72 + i * 92;
                       const y = 140 - Math.round((pt.salesAmt / 100) * 115);
@@ -614,29 +886,31 @@ export default function LandingPage() {
                   </svg>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-slate-400">
                   <span>
                     Track <strong className="text-white">sales growth</strong>,{' '}
                     <strong className="text-white">bill totals</strong>, and{' '}
                     <strong className="text-white">monthly cash flow</strong> in one place.
                   </span>
-                  <Link
-                    to="/dashboard"
-                    onClick={(e) => e.stopPropagation()}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigateWithAuthGuard(e, '/dashboard', { tab: 'analytics' });
+                    }}
                     className="text-indigo-400 hover:text-indigo-300 font-semibold transition"
                   >
-                    View Full Analytics in Dashboard →
-                  </Link>
+                    Open Analytics Tab →
+                  </button>
                 </div>
               </div>
 
-              {/* Right: Category Breakdown & Business KPIs */}
-              <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between space-y-5">
+              <div className="lg:col-span-5 bg-gradient-to-br from-cyan-950/45 via-slate-900/90 to-purple-950/45 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between space-y-5">
                 <div>
-                  <span className="text-xs font-bold text-white block">
+                  <span className="text-sm sm:text-base font-bold text-white block">
                     Bill &amp; Expense Breakdown
                   </span>
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-xs sm:text-sm text-slate-400">
                     See where bill amounts go across vendors, taxes &amp; items
                   </span>
                 </div>
@@ -644,7 +918,7 @@ export default function LandingPage() {
                 <div className="space-y-4">
                   {EXPENSE_BREAKDOWN.map((row, idx) => (
                     <div key={row.label} className="space-y-1.5">
-                      <div className="flex justify-between items-center text-xs">
+                      <div className="flex justify-between items-center text-xs sm:text-sm">
                         <span className="text-slate-300 font-medium">{row.label}</span>
                         <span className="text-white font-bold tabular-nums">{row.value}</span>
                       </div>
@@ -663,18 +937,18 @@ export default function LandingPage() {
 
                 <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800">
                   <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                    <span className="text-xs uppercase tracking-wider text-slate-400 block">
                       Sales vs. Bills
                     </span>
-                    <strong className="text-base font-extrabold text-emerald-400 mt-0.5 block">
+                    <strong className="text-base sm:text-lg font-extrabold text-emerald-400 mt-0.5 block">
                       +24.8% Net
                     </strong>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                    <span className="text-xs uppercase tracking-wider text-slate-400 block">
                       Avg. Bill Check
                     </span>
-                    <strong className="text-base font-extrabold text-indigo-300 mt-0.5 block">
+                    <strong className="text-base sm:text-lg font-extrabold text-indigo-300 mt-0.5 block">
                       ₹18,450
                     </strong>
                   </div>
@@ -685,16 +959,16 @@ export default function LandingPage() {
         </section>
 
         {/* Accuracy / Benchmarks Section */}
-        <section id="accuracy" className="py-20 border-t border-slate-800/80">
+        <section id="accuracy" className="py-16 border-t border-slate-800/80">
           <div className="max-w-5xl mx-auto px-6">
             <div className="text-center mb-10">
-              <h2 className="text-xs font-bold uppercase tracking-widest text-indigo-400 mb-2">
+              <h2 className="text-xs sm:text-sm font-bold uppercase tracking-widest text-indigo-400 mb-2">
                 Proven Reliability
               </h2>
               <h3 className="text-3xl font-extrabold text-white">
                 Tested Across 8,000 Business Documents
               </h3>
-              <p className="text-sm text-slate-400 mt-2">
+              <p className="text-sm sm:text-base text-slate-400 mt-2">
                 Outperforms traditional OCR by over 66% on complex invoices, receipts, and forms.
               </p>
             </div>
@@ -702,14 +976,14 @@ export default function LandingPage() {
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-xs font-semibold text-slate-400 uppercase bg-slate-950/50">
+                  <tr className="border-b border-slate-800 text-xs sm:text-sm font-semibold text-slate-400 uppercase bg-slate-950/50">
                     <th className="py-4 px-6">Accuracy Metric</th>
                     <th className="py-4 px-6">Standard OCR</th>
-                    <th className="py-4 px-6 text-indigo-400">Our IDP Engine</th>
+                    <th className="py-4 px-6 text-indigo-400">DocuPulse AI</th>
                     <th className="py-4 px-6">Gain</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60 text-sm">
+                <tbody className="divide-y divide-slate-800/60 text-sm sm:text-base">
                   <tr>
                     <td className="py-4 px-6 font-medium text-white">Layout Detection (Macro F1)</td>
                     <td className="py-4 px-6 text-slate-400">0.582</td>
@@ -734,72 +1008,111 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* Footer (Extra bottom/right clearance for floating help bot) */}
-        <footer className="bg-slate-950 border-t border-slate-800 pt-12 pb-20 text-slate-400 text-xs">
+        {/* Footer */}
+        <footer className="bg-slate-950 border-t border-slate-800 pt-12 pb-20 text-slate-400 text-xs sm:text-sm">
           <div className="max-w-7xl mx-auto px-6 grid grid-cols-1 md:grid-cols-4 gap-8 mb-10">
             <div className="space-y-3">
               <div className="flex items-center space-x-3">
                 <div className="bg-indigo-600 text-white font-extrabold px-3 py-1.5 rounded-lg text-sm">
                   IDP
                 </div>
-                <span className="font-bold text-white text-sm">Intelligent Document Suite</span>
+                <span className="font-bold text-white text-sm sm:text-base">DocuPulse AI</span>
               </div>
-              <p className="text-slate-500 leading-relaxed">
-                Helping merchants and businesses organize bills, extract line items, and query historical records with AI.
+              <p className="text-slate-400 leading-relaxed text-xs sm:text-sm">
+                Helping merchants and businesses organize bills, extract line items, and query historical records effortlessly.
               </p>
             </div>
 
             <div>
-              <h4 className="text-white font-bold mb-3 uppercase tracking-wider text-[11px]">
+              <h4 className="text-white font-bold mb-3 uppercase tracking-wider text-xs sm:text-sm">
                 Quick Links
               </h4>
-              <ul className="space-y-2">
-                <li><Link to="/workspace" className="hover:text-indigo-400 transition">Upload &amp; Extract</Link></li>
-                <li><Link to="/dashboard" className="hover:text-indigo-400 transition">Merchant Dashboard</Link></li>
-                <li><a href="#solutions" className="hover:text-indigo-400 transition">Business Solutions</a></li>
-                <li><a href="#rag-history" className="hover:text-indigo-400 transition">Historical RAG</a></li>
-              </ul>
-            </div>
-
-            <div>
-              <h4 className="text-white font-bold mb-3 uppercase tracking-wider text-[11px]">
-                Account &amp; Code
-              </h4>
-              <ul className="space-y-2">
-                <li><Link to="/login" className="hover:text-indigo-400 transition">Sign In</Link></li>
-                <li><Link to="/signup" className="hover:text-indigo-400 transition">Create Account</Link></li>
+              <ul className="space-y-2 text-xs sm:text-sm">
                 <li>
-                  <a
-                    href="https://github.com/Vanshika135-svvv/Intelligent-Document-Processing"
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={(e) => navigateWithAuthGuard(e, '/workspace', { tab: 'workspace' })}
                     className="hover:text-indigo-400 transition"
                   >
-                    GitHub Repository
-                  </a>
+                    Scan &amp; Extract
+                  </button>
                 </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+                    className="hover:text-indigo-400 transition"
+                  >
+                    {authInfo.signedIn && authInfo.role === 'admin'
+                      ? 'Admin Dashboard'
+                      : 'Merchant Dashboard'}
+                  </button>
+                </li>
+                <li><a href="#workflow" className="hover:text-indigo-400 transition">How It Works</a></li>
+                <li><a href="#rag-history" className="hover:text-indigo-400 transition">Ask Bills</a></li>
               </ul>
             </div>
 
             <div>
-              <h4 className="text-white font-bold mb-3 uppercase tracking-wider text-[11px]">
+              <h4 className="text-white font-bold mb-3 uppercase tracking-wider text-xs sm:text-sm">
+                Account
+              </h4>
+              <ul className="space-y-2 text-xs sm:text-sm">
+                {!authInfo.signedIn ? (
+                  <>
+                    <li><Link to="/login" className="hover:text-indigo-400 transition">Sign In</Link></li>
+                    <li><Link to="/signup" className="hover:text-indigo-400 transition">Create Account</Link></li>
+                  </>
+                ) : (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+                      className="hover:text-indigo-400 transition"
+                    >
+                      {authInfo.name} ({roleLabel}) • Hub
+                    </button>
+                  </li>
+                )}
+              </ul>
+            </div>
+
+            <div>
+              <h4 className="text-white font-bold mb-3 uppercase tracking-wider text-xs sm:text-sm">
                 System Status
               </h4>
-              <p className="text-slate-500 leading-relaxed mb-2">
-                Encrypted document storage powered by MongoDB Atlas &amp; decoupled FastAPI inference.
+              <p className="text-slate-400 leading-relaxed mb-2 text-xs sm:text-sm">
+                Role-based merchant &amp; admin bill storage with real-time document extraction.
               </p>
-              <span className="inline-flex items-center px-2.5 py-1 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs sm:text-sm font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 ● All Systems Operational
               </span>
             </div>
           </div>
 
-          <div className="max-w-7xl mx-auto px-6 pr-24 border-t border-slate-900 pt-6 flex flex-col md:flex-row justify-between items-center text-slate-500 gap-3">
-            <p>© 2026 Intelligent Document Processing Suite. All rights reserved.</p>
+          <div className="max-w-7xl mx-auto px-6 pr-24 border-t border-slate-900 pt-6 flex flex-col md:flex-row justify-between items-center text-xs sm:text-sm text-slate-400 gap-3">
+            <p>© 2026 DocuPulse AI. All rights reserved.</p>
             <div className="flex space-x-6">
-              <Link to="/login" className="hover:text-slate-300 transition">Sign In</Link>
-              <Link to="/signup" className="hover:text-slate-300 transition">Sign Up</Link>
-              <Link to="/workspace" className="hover:text-slate-300 transition">Workspace</Link>
+              {!authInfo.signedIn && (
+                <>
+                  <Link to="/login" className="hover:text-slate-200 transition">Sign In</Link>
+                  <Link to="/signup" className="hover:text-slate-200 transition">Sign Up</Link>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={(e) => navigateWithAuthGuard(e, '/workspace', { tab: 'workspace' })}
+                className="hover:text-slate-200 transition"
+              >
+                Workspace
+              </button>
+              <button
+                type="button"
+                onClick={(e) => navigateWithAuthGuard(e, '/dashboard', { tab: 'documents' })}
+                className="hover:text-slate-200 transition"
+              >
+                Dashboard
+              </button>
             </div>
           </div>
         </footer>
