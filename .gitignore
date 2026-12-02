@@ -1,41 +1,64 @@
-# Dependencies & builds
+﻿# Dependencies (Node & Python)
 node_modules/
-client/build/
-build/
+.pnp/
+.pnp.*
+__pycache__/
+*.py[cod]
+*.class
+*.egg-info/
+.eggs/
 dist/
-.dist/
+build/
 
-# Environment & secrets
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment variables & secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
-# Python virtual environments, cache & ML checkpoints / weights
-__pycache__/
-*.py[cod]
-*$py.class
-*.pyc
-*.venv/
-venv/
-evev/
-my_robust_layoutlmv3/
-checkpoint-*/
-*.safetensors
-*.bin
+# Logs & runtime files
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# Uploaded files, datasets, and local model artifacts
+uploads/*
+!uploads/.gitkeep
 *.pt
 *.pth
+*.bin
+*.safetensors
 *.onnx
+*.ckpt
 
-# Temporary runtime uploads
-server/uploads/*
-!server/uploads/.gitkeep
+# Coverage & testing
+coverage/
+.pytest_cache/
+.coverage
 
-# IDE & OS files
+# OS & editor files
+.DS_Store
+Thumbs.db
 .vscode/
-*.code-workspace
-.DS_Store.env 
-ai-engine/.env 
-server/.env 
-client/.env 
-__pycache__/ 
-*.pyc 
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Local fine-tuned ML models & checkpoints
+ai-engine/my_robust_layoutlmv3/
+checkpoint-*/
