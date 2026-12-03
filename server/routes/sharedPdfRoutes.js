@@ -10,7 +10,10 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ error: 'PDF data is required' });
     }
 
-    const base64Clean = pdfBase64.replace(/^data:application\/pdf;base64,/, '');
+    const base64Clean = pdfBase64.includes(',')
+      ? pdfBase64.split(',')[1].trim()
+      : pdfBase64.trim();
+
     const pdfBuffer = Buffer.from(base64Clean, 'base64');
 
     const saved = await SharedPdf.create({
@@ -33,17 +36,21 @@ router.post('/', async (req, res) => {
 router.get('/:id', async (req, res) => {
   try {
     const record = await SharedPdf.findById(req.params.id);
-    if (!record) {
+    if (!record || !record.pdfData) {
       return res.status(404).send('PDF statement not found');
     }
+
+    const pdfBuffer = Buffer.isBuffer(record.pdfData)
+      ? record.pdfData
+      : Buffer.from(record.pdfData.buffer || record.pdfData);
 
     res.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="${record.fileName}"`,
-      'Content-Length': record.pdfData.length
+      'Content-Length': pdfBuffer.length
     });
 
-    res.send(record.pdfData);
+    res.end(pdfBuffer);
   } catch (err) {
     res.status(404).send('Invalid or expired PDF link');
   }
