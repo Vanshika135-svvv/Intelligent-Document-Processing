@@ -8,10 +8,11 @@ const authRoutes = require('./routes/authRoutes');
 const documentRoutes = require('./routes/documentRoutes');
 const statementRoutes = require('./routes/statementRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
+const sharedPdfRoutes = require('./routes/sharedPdfRoutes');
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
 connectDB();
 
@@ -24,6 +25,7 @@ app.use('/api/documents', statementRoutes);
 app.use('/api/documents', documentRoutes);
 app.use('/api', documentRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/shared-pdfs', sharedPdfRoutes);
 
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
