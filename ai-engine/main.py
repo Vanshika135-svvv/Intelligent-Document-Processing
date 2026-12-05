@@ -5,25 +5,6 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from transformers import AutoProcessor, AutoModelForTokenClassification
 
-from app.api.routes import router as api_router
-
-app = FastAPI(title="IDP Robust AI Inference Engine")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-UPLOAD_DIR = "uploads"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-
-MODEL_PATH = "./my_robust_layoutlmv3"
-if os.path.exists(os.path.join(MODEL_PATH, "checkpoint-5000")):
-    MODEL_PATH = os.path.join(MODEL_PATH, "checkpoint-5000")
-
 processor = None
 model = None
 try:
@@ -41,11 +22,7 @@ app.include_router(api_router)
 @app.get("/")
 def health_check():
     return {
-        "status": "AI Engine Running",
-        "model": MODEL_PATH,
-        "model_loaded": model is not None,
-        "macro_f1": "0.970",
-        "anls": "0.952",
+
     }
 
 
